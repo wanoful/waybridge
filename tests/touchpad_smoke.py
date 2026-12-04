@@ -101,6 +101,7 @@ def main():
             assert all(expected in text for expected in (
                 'SCROLL_SOURCE 1', 'SCROLL_UPDATE 1 12.50', 'SCROLL_UPDATE 0 -20.00',
                 'SCROLL_STOP 0', 'SCROLL_STOP 1', 'PINCH_BEGIN 1 2', 'PINCH_UPDATE 1.25')), text
+            assert 'SCROLL_DISCRETE' not in text and 'SCROLL_VALUE120' not in text, text
 
             viewer.gesture(first, 3, 'begin', kind='pinch')
             viewer.gesture(first, 2, 'update', scale=4)
@@ -110,12 +111,15 @@ def main():
             viewer.gesture(second, 4, 'begin', kind='pinch')
             viewer.gesture(second, 4, 'update', scale=.75)
             viewer.send(type='scroll', id=second, x=0, y=15)
+            viewer.send(type='scroll', id=second, x=0, y=-3.75)
             viewer.gesture(second, 4, 'end')
             viewer.barrier()
             text = app_log.read_text()
             assert 'PINCH_END 1' in text and 'PINCH_BEGIN 2 2' in text and 'PINCH_UPDATE 0.75' in text, text
             assert 'PINCH_UPDATE 4.00' not in text and 'PINCH_UPDATE 5.00' not in text, text
             assert 'SCROLL_SOURCE 0' in text and 'SCROLL_UPDATE 0 15.00' in text, text
+            assert 'SCROLL_DISCRETE 0 1' in text and 'SCROLL_VALUE120 0 120' in text, text
+            assert 'SCROLL_VALUE120 0 -30' in text, text
 
             viewer.gesture(second, 5, 'begin', kind='pinch')
             viewer.gesture(second, 5, 'update', scale=1.5)

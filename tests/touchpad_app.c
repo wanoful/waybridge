@@ -4,11 +4,14 @@
 #undef main
 #include "pointer-gestures-client-protocol.h"
 
+static struct wl_seat *seat8;
 static struct zwp_pointer_gestures_v1 *gestures;
 
 static void touchpad_global(void *data, struct wl_registry *registry, uint32_t name,
                            const char *interface, uint32_t version) {
   global(data, registry, name, interface, version);
+  if (!strcmp(interface, wl_seat_interface.name) && version >= 8)
+    seat8 = wl_registry_bind(registry, name, &wl_seat_interface, 8);
   if (!strcmp(interface, zwp_pointer_gestures_v1_interface.name))
     gestures = wl_registry_bind(registry, name, &zwp_pointer_gestures_v1_interface, 1);
 }
@@ -25,6 +28,16 @@ static void scroll_update(void *data, struct wl_pointer *pointer, uint32_t time,
 static void scroll_stop(void *data, struct wl_pointer *pointer, uint32_t time, uint32_t axis) {
   (void)data; (void)pointer; (void)time;
   printf("SCROLL_STOP %u\n", axis);
+}
+static void scroll_discrete(void *data, struct wl_pointer *pointer, uint32_t axis,
+                            int32_t discrete) {
+  (void)data; (void)pointer;
+  printf("SCROLL_DISCRETE %u %d\n", axis, discrete);
+}
+static void scroll_value120(void *data, struct wl_pointer *pointer, uint32_t axis,
+                            int32_t value120) {
+  (void)data; (void)pointer;
+  printf("SCROLL_VALUE120 %u %d\n", axis, value120);
 }
 static void pinch_begin(void *data, struct zwp_pointer_gesture_pinch_v1 *pinch, uint32_t serial,
                         uint32_t time, struct wl_surface *surface, uint32_t fingers) {
@@ -48,13 +61,18 @@ int main(void) {
   if (!display) return 1;
   const struct wl_registry_listener registry = {.global = touchpad_global, .global_remove = removed};
   wl_registry_add_listener(wl_display_get_registry(display), &registry, NULL);
-  if (wl_display_roundtrip(display) < 0 || !gestures || !seat || !shell || !shm) return 2;
+  if (wl_display_roundtrip(display) < 0 || !gestures || !seat || !seat8 || !shell || !shm) return 2;
   struct wl_pointer *pointer = wl_seat_get_pointer(seat);
   struct wl_pointer_listener pointer_events = pointer_listener;
   pointer_events.axis_source = scroll_source;
   pointer_events.axis = scroll_update;
   pointer_events.axis_stop = scroll_stop;
+  pointer_events.axis_discrete = scroll_discrete;
   wl_pointer_add_listener(pointer, &pointer_events, NULL);
+  struct wl_pointer *pointer8 = wl_seat_get_pointer(seat8);
+  struct wl_pointer_listener pointer8_events = pointer_listener;
+  pointer8_events.axis_value120 = scroll_value120;
+  wl_pointer_add_listener(pointer8, &pointer8_events, NULL);
   const struct zwp_pointer_gesture_pinch_v1_listener pinch_events = {
       .begin = pinch_begin, .update = pinch_update, .end = pinch_end};
   struct zwp_pointer_gesture_pinch_v1 *pinch = zwp_pointer_gestures_v1_get_pinch_gesture(gestures, pointer);

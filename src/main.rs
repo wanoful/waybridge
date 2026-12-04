@@ -1458,16 +1458,13 @@ impl App {
                 }
             }
             "scroll" if self.input_allowed(id) && self.window(self.root_id(id)).is_some() => {
-                let x = value["x"].as_f64().unwrap_or(0.0).clamp(-1000.0, 1000.0);
-                let y = value["y"].as_f64().unwrap_or(0.0).clamp(-1000.0, 1000.0);
-                let p = self.seat.get_pointer().unwrap();
-                use smithay::backend::input::{Axis, AxisSource};
-                let frame = AxisFrame::new(self.time())
-                    .source(AxisSource::Wheel)
-                    .value(Axis::Horizontal, x)
-                    .value(Axis::Vertical, y);
-                p.axis(self, frame);
-                p.frame(self);
+                let x = value["x"].as_f64().unwrap_or(0.0);
+                let y = value["y"].as_f64().unwrap_or(0.0);
+                if let Some(frame) = wheel_axis_frame(self.time(), x, y) {
+                    let p = self.seat.get_pointer().unwrap();
+                    p.axis(self, frame);
+                    p.frame(self);
+                }
             }
             "viewport" => self.update_viewport(id, &value),
             "resize" if self.windows.iter().any(|w| w.id == id && w.mapped) => {
@@ -3549,6 +3546,28 @@ impl FractionalScaleHandler for App {
 smithay::delegate_fractional_scale!(App);
 smithay::delegate_viewporter!(App);
 
+fn wheel_axis_frame(time: u32, x: f64, y: f64) -> Option<AxisFrame> {
+    use smithay::backend::input::{Axis, AxisSource};
+    // The viewer maps one Windows WHEEL_DELTA (120) detent to 15.0 logical units.
+    const WHEEL_UNITS_PER_V120: f64 = 15.0 / 120.0;
+    let x = x.clamp(-1000.0, 1000.0);
+    let y = y.clamp(-1000.0, 1000.0);
+    if x == 0.0 && y == 0.0 {
+        return None;
+    }
+    let mut frame = AxisFrame::new(time).source(AxisSource::Wheel);
+    for (axis, delta) in [(Axis::Horizontal, x), (Axis::Vertical, y)] {
+        if delta != 0.0 {
+            frame = frame.value(axis, delta);
+            let v120 = (delta / WHEEL_UNITS_PER_V120).round() as i32;
+            if v120 != 0 {
+                frame = frame.v120(axis, v120);
+            }
+        }
+    }
+    Some(frame)
+}
+
 fn monitor_mode(value: &Value, refresh: i32) -> Option<Mode> {
     let width = value
         .get("monitor_width")
@@ -3650,5 +3669,29 @@ impl App {
                 let _ = popup.surface.send_pending_configure();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wheel_axis_frame;
+    use smithay::backend::input::AxisSource;
+
+    #[test]
+    fn wheel_axis_frame_populates_v120_and_skips_empty() {
+        assert!(wheel_axis_frame(1, 0.0, 0.0).is_none());
+
+        let detent = wheel_axis_frame(2, 0.0, -15.0).unwrap();
+        assert_eq!(detent.source, Some(AxisSource::Wheel));
+        assert_eq!(detent.axis, (0.0, -15.0));
+        assert_eq!(detent.v120, Some((0, -120)));
+
+        let high_res = wheel_axis_frame(3, 7.5, -3.75).unwrap();
+        assert_eq!(high_res.axis, (7.5, -3.75));
+        assert_eq!(high_res.v120, Some((60, -30)));
+
+        let clamped = wheel_axis_frame(4, 2000.0, -2000.0).unwrap();
+        assert_eq!(clamped.axis, (1000.0, -1000.0));
+        assert_eq!(clamped.v120, Some((8000, -8000)));
     }
 }
