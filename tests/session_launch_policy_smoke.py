@@ -5,7 +5,6 @@ Optional --actual-chrome opens only about:blank in a new temporary private
 user configuration and real Waybridge session; no host browser profile or wallet is read.
 """
 import argparse
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,6 +15,19 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+CONTROL = str(ROOT / "target/debug/waybridge-service")
+
+
+def proc_identity(pid):
+    return Path(f"/proc/{int(pid)}/stat").read_text().rsplit(")", 1)[1].split()[19]
+
+
+def control_dispatch(request):
+    output = subprocess.check_output([CONTROL, "control"], input=json.dumps(request) + "\n", env=os.environ, text=True)
+    reply = json.loads(output)
+    if not reply.get("ok"):
+        raise ValueError(reply.get("error", "session control failed"))
+    return reply["result"]
 
 
 def wait(predicate, seconds=8):
@@ -41,9 +53,6 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--actual-chrome", action="store_true")
     args = parser.parse_args()
-    spec = importlib.util.spec_from_file_location("launch_helper", ROOT / "scripts/session-control.py")
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
     with tempfile.TemporaryDirectory(prefix="waybridge-launch-policy-") as directory:
         root = Path(directory)
         runtime = root / "runtime % quote's $"
@@ -52,7 +61,6 @@ def main():
         data.mkdir(mode=0o700)
         os.environ.update(XDG_RUNTIME_DIR=str(runtime), XDG_DATA_HOME=str(data), XDG_DATA_DIRS=str(root / "no-system-apps"),
                           XDG_CONFIG_HOME=str(root / "config"), XDG_CACHE_HOME=str(root / "cache"), XDG_STATE_HOME=str(root / "state"))
-        helper.RUNTIME = runtime
         binary_directory = root / "bin"
         binary_directory.mkdir()
         (data / "applications").mkdir()
@@ -62,7 +70,7 @@ def main():
         for path in [chrome, generic]:
             path.write_text(fixture)
             path.chmod(0o700)
-        saved = dict(version=1, pid=os.getpid(), started=helper.identity(os.getpid()),
+        saved = dict(version=1, pid=os.getpid(), started=proc_identity(os.getpid()),
                      connection=dict(listen="127.0.0.1:9", token_file=str(runtime / "unused-token")),
                      environment=dict(WAYLAND_DISPLAY="policy-0", DISPLAY=":policy", DBUS_SESSION_BUS_ADDRESS="unix:path=/controlled-private-bus",
                                       XDG_DATA_HOME=str(data), XDG_CURRENT_DESKTOP="Waybridge"))
@@ -77,7 +85,7 @@ def main():
             descriptor.chmod(0o600)
             request = dict(op="launch", session=session)
             request.update(dict(app=app) if app else dict(argv=argv))
-            helper.dispatch(request)
+            control_dispatch(request)
             wait(marker.exists)
             return json.loads(marker.read_text())
 
@@ -119,13 +127,12 @@ def main():
             with SessionFixture(runtime / 'actual user') as user:
                 os.environ.update(user.env)
                 runtime = Path(user.env['XDG_RUNTIME_DIR'])
-                helper.RUNTIME = runtime
                 for path in runtime.glob("*.session.json"):
                     path.unlink()
                 # Keep the escaped runtime/data paths for the real compositor and
                 # installed Chrome as well as the controlled GIO cases above.
                 try:
-                    actual = helper.ensure(dict(session="actual-browser", binary=str(ROOT / "target/debug/waybridge"), codec="png", audio=False, xwayland=False))
+                    actual = control_dispatch(dict(op="ensure", session="actual-browser", binary=str(ROOT / "target/debug/waybridge"), codec="png", audio=False, xwayland=False))
                 except ValueError as error:
                     diagnostic = runtime / "waybridge-control-center/actual-browser.log"
                     raise AssertionError(diagnostic.read_text()[-3000:]) from error
@@ -133,7 +140,7 @@ def main():
                 viewer = None
                 try:
                     viewer = Viewer(actual["port"], actual["token"])
-                    child = helper.dispatch(dict(op="launch", session="actual-browser", binary=str(ROOT / "target/debug/waybridge"),
+                    child = control_dispatch(dict(op="launch", session="actual-browser", binary=str(ROOT / "target/debug/waybridge"),
                                                  argv=["/usr/bin/google-chrome-stable", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "about:blank"]))["pid"]
                     metadata = viewer.until(lambda kind, message: kind == "control" and message.get("type") == "window" and "chrome" in message.get("app_id", "").lower())
                     assert metadata["id"] > 0
@@ -155,7 +162,7 @@ def main():
                     overrides = Path(os.environ["XDG_CONFIG_HOME"]) / "waybridge/desktop-overrides"
                     overrides.mkdir(parents=True)
                     (overrides / "google-chrome.desktop.toml").write_text('version=1\n[default]\nlaunch_mode="exec"\nextra_argv=["--disable-background-networking"]\n')
-                    launched = helper.dispatch(dict(op="launch", session="actual-browser", app="google-chrome.desktop"))
+                    launched = control_dispatch(dict(op="launch", session="actual-browser", app="google-chrome.desktop"))
                     assert launched["status"] == "dispatched" and launched["plan"]["derived"]
                     second = viewer.until(lambda kind, message: kind == "control" and message.get("type") == "window" and message.get("id") != metadata["id"] and "chrome" in message.get("app_id", "").lower())
                     assert second["id"] != metadata["id"]
@@ -169,7 +176,7 @@ def main():
                             pass
                     if viewer:
                         viewer.sock.close()
-                    helper.dispatch(dict(op="end", session="actual-browser"))
+                    control_dispatch(dict(op="end", session="actual-browser"))
                     wait(lambda: not (runtime / "actual-browser.session.json").exists())
 
 

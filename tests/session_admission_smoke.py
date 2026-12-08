@@ -73,16 +73,17 @@ def main():
                 snapshot = subprocess.check_output([BINARY, '--socket', 'admission', '--launch', '--',
                     sys.executable, '-c', 'import os;print(os.environ["WAYLAND_DISPLAY"])'], env=fixture.env, text=True)
                 assert snapshot.strip() == 'admission'
+                control = [str(ROOT / 'target/debug/waybridge-service'), 'control']
                 request = dict(op='ensure', session='admission', mode='attach')
-                attached = json.loads(subprocess.check_output([sys.executable, ROOT / 'scripts/session-control.py'],
+                attached = json.loads(subprocess.check_output(control,
                     input=json.dumps(request) + '\n', env=fixture.env, text=True))
                 assert attached['ok'] and not attached['result']['created'] and attached['result']['pid'] == host.pid
                 request.update(session='another-name', mode='auto')
-                attached = json.loads(subprocess.check_output([sys.executable, ROOT / 'scripts/session-control.py'],
+                attached = json.loads(subprocess.check_output(control,
                     input=json.dumps(request) + '\n', env=fixture.env, text=True))
                 assert attached['ok'] and attached['result']['name'] == 'admission'
                 request['mode'] = 'new'
-                denied = json.loads(subprocess.check_output([sys.executable, ROOT / 'scripts/session-control.py'],
+                denied = json.loads(subprocess.check_output(control,
                     input=json.dumps(request) + '\n', env=fixture.env, text=True))
                 assert not denied['ok']
             finally:

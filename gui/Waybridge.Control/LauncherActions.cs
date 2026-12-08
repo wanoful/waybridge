@@ -122,6 +122,9 @@ internal sealed partial class MainWindow
             }
             menu.Items.Add(stream);
             menu.Items.Add(ActionItem(Tr("Custom launch…"), () => CustomLaunchAsync(app)));
+            var editItem = ActionItem(Tr("Edit application…"), () => EditApplicationAsync(app));
+            editItem.IsEnabled = paired;
+            menu.Items.Add(editItem);
         };
         return menu;
     }

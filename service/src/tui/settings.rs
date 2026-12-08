@@ -195,7 +195,6 @@ const fn field(section: &'static str, key: &'static str, label: &'static str, ki
 pub const FIELDS: &[Field] = &[
     field("service", "listen", "Service listen address", Kind::Text),
     field("service", "compositor", "Compositor executable", Kind::Text),
-    field("service", "python", "Python executable", Kind::Text),
     field("session", "fps", "Default framerate", Kind::Number("FPS")),
     field(
         "session",
@@ -427,12 +426,13 @@ mod tests {
         let path = directory.path().join("config.toml");
         fs::write(&path, "# Notes\n[session]\nfps = 60 # Per window\n").unwrap();
         let mut settings = Settings::open(path.clone(), false).unwrap();
-        settings.set(FIELDS[3], "45").unwrap();
+        let fps = *FIELDS.iter().find(|f| f.key == "fps").unwrap();
+        settings.set(fps, "45").unwrap();
         settings.save(&Value::Null).unwrap();
         assert!(fs::read_to_string(&path)
             .unwrap()
             .contains("fps = 45 # Per window"));
-        settings.set(FIELDS[3], "50").unwrap();
+        settings.set(fps, "50").unwrap();
         fs::write(&path, "# changed elsewhere\n").unwrap();
         assert!(settings.save(&Value::Null).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "# changed elsewhere\n");
@@ -443,10 +443,12 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("new/config.toml");
         let mut settings = Settings::open(path.clone(), true).unwrap();
-        settings.set(FIELDS[11], "30").unwrap();
+        let fps = *FIELDS.iter().find(|f| f.key == "fps").unwrap();
+        let max_fps = *FIELDS.iter().find(|f| f.key == "max_fps").unwrap();
+        settings.set(max_fps, "30").unwrap();
         assert!(settings.save(&Value::Null).is_err());
         assert!(!path.exists());
-        settings.set(FIELDS[3], "30").unwrap();
+        settings.set(fps, "30").unwrap();
         settings.save(&Value::Null).unwrap();
         assert_eq!(Loaded::load(Some(&path)).unwrap().config.session.fps, 30);
     }
@@ -459,8 +461,9 @@ mod tests {
         let mut settings = Settings::open(path.clone(), true).unwrap();
         assert!(settings.problem.is_some());
         assert_eq!(settings.saved["valid"], false);
-        assert_eq!(settings.edited(FIELDS[3]).as_deref(), Some("121"));
-        settings.set(FIELDS[3], "60").unwrap();
+        let fps = *FIELDS.iter().find(|f| f.key == "fps").unwrap();
+        assert_eq!(settings.edited(fps).as_deref(), Some("121"));
+        settings.set(fps, "60").unwrap();
         settings.save(&Value::Null).unwrap();
         assert_eq!(Loaded::load(Some(&path)).unwrap().config.session.fps, 60);
     }

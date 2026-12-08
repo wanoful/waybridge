@@ -1,3 +1,5 @@
+mod gio_launch;
+mod session_control;
 mod shell;
 mod storage;
 mod tui;
@@ -9,20 +11,15 @@ use std::{
     fs::{self, OpenOptions},
     os::{
         fd::AsRawFd,
-        unix::{
-            fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-            process::CommandExt,
-        },
+        unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream, UnixListener, UnixStream},
-    process::Command,
     sync::{watch, Semaphore},
     time::timeout,
 };
@@ -37,7 +34,6 @@ use tokio_rustls::{
 const MAX_REQUEST: usize = 65536;
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-const HELPER: &str = include_str!("../../scripts/session-control.py");
 
 #[derive(Parser)]
 #[command(
@@ -70,7 +66,7 @@ enum Action {
         listen: Option<String>,
         #[arg(long)]
         compositor: Option<String>,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         python: Option<String>,
     },
     /// Create an expiring, one-use pairing code. Transfer its certificate pin independently.
@@ -85,6 +81,11 @@ enum Action {
     },
     /// Manage the service, sessions, pairing and settings in a terminal.
     Tui,
+    /// Run JSON-lines session control over stdin/stdout (local or SSH entry point).
+    Control,
+    /// Internal isolated GIO launcher dispatcher.
+    #[command(hide = true)]
+    GioLaunch,
 }
 
 struct Shared {
@@ -92,7 +93,6 @@ struct Shared {
     certificate_sha256: String,
     listen: String,
     compositor: String,
-    python: String,
     config_path: Option<PathBuf>,
     runtime_dir: PathBuf,
     configuration: Value,
@@ -266,66 +266,23 @@ async fn helper(shared: &Shared, request: &Value) -> Result<Value> {
     }
     map.insert("binary".into(), Value::String(shared.compositor.clone()));
     map.insert("id".into(), json!(1));
-    run_helper(&shared.python, &request).await
+    run_helper(&request).await
 }
 
-async fn run_helper(python: &str, request: &Value) -> Result<Value> {
-    let mut bytes = serde_json::to_vec(&request)?;
-    if bytes.len() >= MAX_REQUEST {
-        bail!("session request exceeds limit");
+pub(crate) async fn run_helper(request: &Value) -> Result<Value> {
+    let request = request.clone();
+    let result = timeout(
+        Duration::from_secs(35),
+        tokio::task::spawn_blocking(move || session_control::dispatch(&request)),
+    )
+    .await
+    .context("session operation timed out")?
+    .context("session control task failed")??;
+    let encoded = serde_json::to_vec(&result)?;
+    if encoded.len() > MAX_RESPONSE {
+        bail!("session response exceeds limit");
     }
-    bytes.push(b'\n');
-    let mut command = Command::new(python);
-    command
-        .args(["-I", "-c", HELPER])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    // Session startup spawns detached owned children; dropping the entry point
-    // must not terminate the surviving compositor or applications.
-    unsafe {
-        command.as_std_mut().pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = command.spawn().context("starting local session helper")?;
-    let mut stdin = child.stdin.take().context("helper stdin unavailable")?;
-    let stdout = child.stdout.take().context("helper stdout unavailable")?;
-    let operation = async {
-        stdin.write_all(&bytes).await?;
-        stdin.shutdown().await?;
-        drop(stdin);
-        let mut response = Vec::new();
-        stdout
-            .take(MAX_RESPONSE as u64 + 1)
-            .read_to_end(&mut response)
-            .await?;
-        if response.len() > MAX_RESPONSE {
-            bail!("session response exceeds limit");
-        }
-        let status = child.wait().await?;
-        if !status.success() {
-            bail!("local session helper failed");
-        }
-        let message: Value =
-            serde_json::from_slice(&response).context("invalid local session response")?;
-        if message["ok"] != true {
-            bail!(
-                "{}",
-                message["error"]
-                    .as_str()
-                    .unwrap_or("session operation failed")
-            );
-        }
-        Ok(message["result"].clone())
-    };
-    timeout(Duration::from_secs(35), operation)
-        .await
-        .context("session operation timed out")?
+    Ok(result)
 }
 
 async fn remote(
@@ -348,7 +305,7 @@ async fn remote(
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let op = request["op"].as_str().unwrap_or("");
     if op == "hello" {
-        return write_response(&mut connection, &id, Ok(json!({"version":1,"certificate_sha256":shared.certificate_sha256,"features":["pairing","sessions","session_details","launch","applications","app_icons","stream","shell","revoke"]}))).await;
+        return write_response(&mut connection, &id, Ok(json!({"version":1,"certificate_sha256":shared.certificate_sha256,"features":["pairing","sessions","session_details","launch","applications","application_edit","app_icons","stream","shell","revoke"]}))).await;
     }
     if op == "pair" {
         let result = (|| {
@@ -493,6 +450,9 @@ async fn remote(
             | "ensure"
             | "info"
             | "applications"
+            | "application_details"
+            | "preview_application_edit"
+            | "save_application_edit"
             | "app_icons"
             | "launch"
             | "launch-plan"
@@ -585,7 +545,6 @@ async fn serve(
     runtime: PathBuf,
     listen: String,
     compositor: String,
-    python: String,
     config_path: Option<PathBuf>,
     configuration: Value,
 ) -> Result<()> {
@@ -632,7 +591,6 @@ async fn serve(
         certificate_sha256,
         listen,
         compositor,
-        python,
         config_path,
         runtime_dir: runtime.clone(),
         configuration,
@@ -684,6 +642,12 @@ async fn serve(
 async fn main() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let args = Args::parse();
+    if matches!(&args.command, Some(Action::GioLaunch)) {
+        return gio_launch::run_from_stdin();
+    }
+    if matches!(&args.command, Some(Action::Control)) {
+        return session_control::run_stdio();
+    }
     let is_serve = matches!(&args.command, Some(Action::Serve { .. }));
     // Administrative commands address the running service, whose configuration
     // may differ from a file being edited for its next restart.
@@ -727,14 +691,13 @@ async fn main() -> Result<()> {
             runtime,
             service.listen,
             service.compositor,
-            service.python,
             config_path,
             report,
         )
         .await;
     }
     let action = args.command.as_ref().context(
-        "specify serve, tui, pair, status, clients or revoke (or --check-config/--print-config)",
+        "specify serve, tui, control, pair, status, clients or revoke (or --check-config/--print-config)",
     )?;
     let (_, runtime) = locations(&args)?;
     if matches!(action, Action::Tui) {
@@ -745,7 +708,7 @@ async fn main() -> Result<()> {
         Action::Status => json!({"op":"status"}),
         Action::Clients => json!({"op":"clients"}),
         Action::Revoke { client_id } => json!({"op":"revoke","revoke_client_id":client_id}),
-        Action::Serve { .. } | Action::Tui => unreachable!(),
+        Action::Serve { .. } | Action::Tui | Action::Control | Action::GioLaunch => unreachable!(),
     };
     let response = admin_request(&runtime, &request).await?;
     println!("{}", serde_json::to_string_pretty(&response)?);
@@ -786,6 +749,7 @@ async fn admin_request(runtime: &Path, request: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
     #[tokio::test]
     async fn bounded_request_keeps_stream_prefix_buffered() {
         let mut reader = BufReader::new(&b"{\"op\":\"stream\"}\n\0\0\0\x02hi"[..]);

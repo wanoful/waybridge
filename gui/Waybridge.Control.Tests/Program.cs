@@ -645,5 +645,25 @@ try
     }
     Console.WriteLine("PASS: remote session overview parsing, legacy fallback, and uptime formatting");
 
+    {
+        var parsedEnv = ApplicationEditModel.ParseEnvironment("# comment\nHTTP_PROXY=http://127.0.0.1:17890\nMSG=a=b c\n");
+        Check(parsedEnv.Count == 2 && parsedEnv["HTTP_PROXY"] == "http://127.0.0.1:17890" && parsedEnv["MSG"] == "a=b c",
+            "environment parsing failed");
+        Check(ApplicationEditModel.FormatEnvironment(parsedEnv).Contains("HTTP_PROXY=http://127.0.0.1:17890", StringComparison.Ordinal),
+            "environment formatting failed");
+        var parsedUnset = ApplicationEditModel.ParseUnsetEnvironment("NO_PROXY, ALL_PROXY\nNO_PROXY");
+        Check(parsedUnset.Count == 2 && parsedUnset[0] == "NO_PROXY" && parsedUnset[1] == "ALL_PROXY",
+            "unset_env parsing failed");
+        bool badEnvRejected = false;
+        try { ApplicationEditModel.ParseEnvironment("1INVALID=val"); }
+        catch (ArgumentException) { badEnvRejected = true; }
+        Check(badEnvRejected, "invalid environment variable name should be rejected");
+        bool missingEqRejected = false;
+        try { ApplicationEditModel.ParseEnvironment("NO_EQUALS_SIGN"); }
+        catch (ArgumentException) { missingEqRejected = true; }
+        Check(missingEqRejected, "missing equals sign should be rejected");
+    }
+    Console.WriteLine("PASS: application edit environment parsing and validation");
+
 }
 finally { Directory.Delete(directory, true); }

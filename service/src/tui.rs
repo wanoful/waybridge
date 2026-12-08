@@ -629,11 +629,7 @@ impl App {
         if self.online() {
             return self.rpc(online).await;
         }
-        let python = Loaded::load(self.explicit.as_deref())
-            .ok()
-            .map(|loaded| loaded.config.service.python)
-            .unwrap_or_else(|| "python3".into());
-        timeout(Duration::from_secs(3), crate::run_helper(&python, &offline))
+        timeout(Duration::from_secs(3), crate::run_helper(&offline))
             .await
             .context("Local helper timed out")?
     }
@@ -774,11 +770,7 @@ impl App {
                 if draft.len() > DRAFT_LIMIT {
                     bail!("Portal draft exceeds the preview size limit");
                 }
-                crate::run_helper(
-                    "python3",
-                    &json!({"op":"local-validate-portal","draft":draft}),
-                )
-                .await?;
+                crate::run_helper(&json!({"op":"local-validate-portal","draft":draft})).await?;
                 self.confirm(
                     "Save Portal preferences?",
                     vec![

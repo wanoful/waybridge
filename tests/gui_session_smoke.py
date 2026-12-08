@@ -43,7 +43,7 @@ def stop_process(pid, timeout=10):
 
 class Rpc:
     def __init__(self, env):
-        self.child = subprocess.Popen(["python", str(ROOT / "scripts/session-control.py")], env=env,
+        self.child = subprocess.Popen([str(ROOT / "target/debug/waybridge-service"), "control"], env=env,
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.messages = queue.Queue()
         self.id = 0

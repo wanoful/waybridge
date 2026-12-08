@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Real GIO launch/activation with disposable HOME, catalog and user bus."""
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,6 +10,28 @@ import time
 from session_fixture import SessionFixture
 
 ROOT = Path(__file__).resolve().parents[1]
+CONTROL = str(ROOT / 'target/debug/waybridge-service')
+
+
+def desktop_escape(value):
+    return value.replace('\\', '\\\\').replace('\n', '\\n').replace('\t', '\\t').replace('\r', '\\r')
+
+
+def exec_literal(value):
+    value = value.replace('%', '%%')
+    return '"' + ''.join('\\' + c if c in '\\"`$' else c for c in value) + '"'
+
+
+def proc_identity(pid):
+    return Path(f'/proc/{int(pid)}/stat').read_text().rsplit(')', 1)[1].split()[19]
+
+
+def control_dispatch(request):
+    output = subprocess.check_output([CONTROL, 'control'], input=json.dumps(request) + '\n', env=os.environ, text=True)
+    reply = json.loads(output)
+    if not reply.get('ok'):
+        raise ValueError(reply.get('error', 'session control failed'))
+    return reply['result']
 
 
 def wait(predicate, seconds=8):
@@ -33,9 +54,6 @@ def reject(function, fragment):
 
 
 def main():
-    spec = importlib.util.spec_from_file_location('desktop_helper', ROOT / 'scripts/session-control.py')
-    helper = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helper)
     original = dict(os.environ)
     with tempfile.TemporaryDirectory(prefix='waybridge-desktop-') as directory, SessionFixture(Path(directory) / 'private user') as fixture:
         os.environ.clear()
@@ -45,7 +63,6 @@ def main():
         runtime = Path(os.environ['XDG_RUNTIME_DIR'])
         owned_runtime = runtime / 'session-owned'
         owned_runtime.mkdir(mode=0o700)
-        helper.RUNTIME = runtime
         # Keep an unusual source path while resolving by its full flattened ID.
         applications = Path(os.environ['XDG_DATA_HOME']) / 'applications'
         applications.mkdir()
@@ -55,7 +72,7 @@ def main():
         exe.write_text('#!' + sys.executable + '\nimport json,os,sys,pathlib\npathlib.Path(os.environ["MARKER"]).write_text(json.dumps({"argv":sys.argv,"cwd":os.getcwd(),"keep":os.environ.get("KEEP"),"drop":os.environ.get("DROP"),"desktop":os.environ.get("XDG_CURRENT_DESKTOP"),"gio_file":os.environ.get("GIO_LAUNCHED_DESKTOP_FILE"),"activation":os.environ.get("XDG_ACTIVATION_TOKEN"),"startup":os.environ.get("DESKTOP_STARTUP_ID")}))\n')
         exe.chmod(0o700)
         source = nested / 'fixture.desktop'
-        original_text = '[Desktop Entry]\nType=Application\nName=Fixture 你好\nIcon=fixture-icon\nExec=' + helper.desktop_escape(helper.exec_literal(str(exe))) + ' base -- %U %c %k %i %% %%k\nActions=Edit;Other;\n\n[Desktop Action Edit]\nName=Edit\nExec=' + helper.desktop_escape(helper.exec_literal(str(exe))) + ' action-edit %k\n\n[Desktop Action Other]\nName=Other\nExec=' + helper.desktop_escape(helper.exec_literal(str(exe))) + ' action-other\n'
+        original_text = '[Desktop Entry]\nType=Application\nName=Fixture 你好\nIcon=fixture-icon\nExec=' + desktop_escape(exec_literal(str(exe))) + ' base -- %U %c %k %i %% %%k\nActions=Edit;Other;\n\n[Desktop Action Edit]\nName=Edit\nExec=' + desktop_escape(exec_literal(str(exe))) + ' action-edit %k\n\n[Desktop Action Other]\nName=Other\nExec=' + desktop_escape(exec_literal(str(exe))) + ' action-other\n'
         source.write_text(original_text)
         app_id = str(source.relative_to(applications)).replace('/', '-')
         overrides = Path(os.environ['XDG_CONFIG_HOME']) / 'waybridge/desktop-overrides'
@@ -65,14 +82,14 @@ def main():
         cwd.mkdir()
         marker = runtime / 'marker.json'
         descriptor_path = runtime / 'desktop-test.session.json'
-        saved = dict(version=1, pid=os.getpid(), started=helper.identity(os.getpid()),
+        saved = dict(version=1, pid=os.getpid(), started=proc_identity(os.getpid()),
                      connection=dict(listen='127.0.0.1:9'), environment=dict(WAYLAND_DISPLAY='desktop-test', XDG_CURRENT_DESKTOP='Waybridge',
                      WAYBRIDGE_SESSION_RUNTIME=str(owned_runtime), MARKER=str(marker), KEEP='baseline', DROP='remove-me'))
         descriptor_path.write_text(json.dumps(saved))
         descriptor_path.chmod(0o600)
 
         def request(op='launch', **fields):
-            return helper.dispatch(dict(op=op, session='desktop-test', **fields))
+            return control_dispatch(dict(op=op, session='desktop-test', **fields))
 
         def launch(**fields):
             marker.unlink(missing_ok=True)
@@ -166,7 +183,7 @@ def main():
         assert result['argv'][1:3] == ['base', '--'] and 'Fixture 你好' in result['argv']
         print('PASS: full desktop ID, original %k, literal extras before --, URI fields, action independence and unchanged local launch')
 
-        override.write_text('version=1\n[default]\nexec=' + json.dumps(helper.desktop_escape(helper.exec_literal(str(exe))) + ' replacement %k') + '\nclear=["cwd", "icon"]\n')
+        override.write_text('version=1\n[default]\nexec=' + json.dumps(desktop_escape(exec_literal(str(exe))) + ' replacement %k') + '\nclear=["cwd", "icon"]\n')
         source.write_text(original_text.replace('Icon=fixture-icon', 'Icon=fixture-icon\nPath=' + str(cwd)))
         result, _ = launch(app=app_id)
         assert result['argv'][1:] == ['replacement', str(source)] and result['cwd'] == str(home)
